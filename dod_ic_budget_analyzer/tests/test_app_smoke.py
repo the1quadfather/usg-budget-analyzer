@@ -329,3 +329,48 @@ def test_configured_demo_allowlist_fails_closed_for_anonymous_user(
     assert not app.exception
     assert [title.value for title in app.title] == ["Private demo"]
     assert len(app.get("vega_lite_chart")) == 0
+
+
+def test_leadership_demo_renders_real_comparison_and_exports_without_a_key(monkeypatch):
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    monkeypatch.delenv("GOOGLE_API_KEY", raising=False)
+    app_path = Path(__file__).parents[1] / "app.py"
+    app = AppTest.from_file(str(app_path), default_timeout=60)
+    app.query_params["demo"] = "1"
+    app.run()
+    assert not app.exception
+    assert _main_tab_labels(app) == MAIN_TAB_LABELS
+    assert any("not enacted spending" in item.value for item in app.info)
+    assert next(m for m in app.metric if m.label == "Programs covered").value == "4 / 4"
+    example = next(df.value for df in app.dataframe if "Open program" in df.value.columns)
+    assert len(example) == 4
+    assert all("demo=1" in url for url in example["Open program"])
+    assert all("dollars=then-year" in url for url in example["Open program"])
+    assert not app.session_state["_collection_workspace"]["collections"]
+    next(b for b in app.button if b.label == "Generate briefing PDF").click().run()
+    assert not app.exception
+    assert app.session_state["_executive_briefing"]["payload"].startswith(b"%PDF-")
+    app.radio(key="dollar_basis").set_value("Constant FY2025").run()
+    assert not app.exception
+    assert app.query_params["demo"] == "1"
+    example = next(df.value for df in app.dataframe if "Open program" in df.value.columns)
+    assert all("dollars=constant-2025" in url for url in example["Open program"])
+    assert not any(b.label == "Download executive briefing PDF" for b in app.get("download_button"))
+    app.selectbox(key="demo_focus").set_value("ew").run()
+    assert not app.exception
+    assert app.query_params["focus"] == "ew"
+    example = next(df.value for df in app.dataframe if "Open program" in df.value.columns)
+    assert all("focus=ew" in url for url in example["Open program"])
+    assert "Next Generation Jammer (NGJ)" in set(example["Program"])
+    # An imported example can coexist with the landing view's PDF controls.
+    from analysis import demo_brief, portfolios
+    workspace = portfolios.new_workspace()
+    workspace["collections"] = [demo_brief.example_collection(
+        [2026, 2027], basis="constant-2025", focus="ew",
+    )]
+    app.session_state["_collection_workspace"] = workspace
+    app.session_state["_collections_ready"] = True
+    app.run()
+    assert not app.exception
+    assert len([b for b in app.button if b.label == "Generate briefing PDF"]) == 2
+    assert _main_tab_labels(app) == MAIN_TAB_LABELS
