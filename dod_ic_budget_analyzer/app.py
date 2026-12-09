@@ -42,7 +42,7 @@ from analysis.provenance import (
 )
 from analysis.trend_tracker import LINEAGE_CONFIDENCE_THRESHOLD, TrendTracker
 from analysis.text_render import escape_dollars
-from analysis import executive_briefing, narrative_qa, portfolios, primer
+from analysis import demo_brief, executive_briefing, narrative_qa, portfolios, primer
 from analysis.user_identity import streamlit_user_id
 
 # --- Configuration & State Setup ---
@@ -86,6 +86,20 @@ st.markdown(
         border-radius: 999px;
         background: var(--secondary-background-color);
         border: 1px solid rgba(0,0,0,0.12);
+    }
+    .demo-hero {
+        border-left: 4px solid #187a77;
+        padding: 0.2rem 0 0.2rem 1.2rem;
+        margin: 0.8rem 0 1.6rem;
+    }
+    .demo-hero h2 { margin: 0; padding-top: 0; color: #132d46; }
+    .demo-hero p { max-width: 52rem; margin-bottom: 0.2rem; }
+    .demo-eyebrow {
+        color: #187a77;
+        font-size: 0.78rem;
+        font-weight: 700;
+        letter-spacing: 0.08em;
+        text-transform: uppercase;
     }
     </style>
     """,
@@ -369,8 +383,14 @@ def render_ai_result(res, render_fn, empty_msg: str = "Nothing found.") -> None:
 
 
 def _finder_permalink(pe_number: str, agency: str) -> str:
+    context = ""
+    if st.query_params.get("demo") == "1":
+        basis = ("constant-2025" if st.query_params.get("dollars") == "constant-2025"
+                 else "then-year")
+        focus = "ew" if st.query_params.get("focus") == "ew" else "sof"
+        context = f"&demo=1&dollars={basis}&focus={focus}"
     return quote(
-        f"?tab=finder&pe={pe_number}&agency={agency}",
+        f"?tab=finder&pe={pe_number}&agency={agency}{context}",
         safe="?=&",
     )
 
@@ -771,7 +791,8 @@ def _collection_catalog():
         return portfolios.program_catalog(session), portfolios.request_cycles(session)
 
 
-def _collection_table(snapshot, *, flagged_only: bool, key: str) -> None:
+def _collection_table(snapshot, *, flagged_only: bool, key: str,
+                      compact: bool = False) -> None:
     table = portfolios.comparison_table(snapshot, flagged_only=flagged_only)
     if table.empty:
         st.info("No request movements meet these watch rules.")
@@ -781,9 +802,17 @@ def _collection_table(snapshot, *, flagged_only: bool, key: str) -> None:
         _finder_permalink(row.pe_number, row.agency)
         for row in (snapshot.flagged if flagged_only else snapshot.rows).itertuples()
     ]
-    st.dataframe(display, hide_index=True, width="stretch", column_config={
-        "Open program": st.column_config.LinkColumn(display_text="Open"),
-    })
+    columns = {"Open program": st.column_config.LinkColumn(display_text="Open")}
+    if compact:
+        settings = snapshot.collection["settings"]
+        older = f"FY{settings['older_pb']} request ($M)"
+        newer = f"FY{settings['newer_pb']} request ($M)"
+        display = display[["Open program", "Program", older, newer, "Change ($M)", "Change (%)"]]
+        columns["Open program"] = st.column_config.LinkColumn("PE profile", display_text=r"pe=([^&]+)")
+        for name in (older, newer, "Change ($M)"):
+            columns[name] = st.column_config.NumberColumn(format="%.1f")
+        columns["Change (%)"] = st.column_config.NumberColumn(format="%.1f%%")
+    st.dataframe(display, hide_index=True, width="stretch", column_config=columns)
     render_table_downloads(table, name="collection_requests", key=key, sources=snapshot.sources)
 
 
@@ -795,11 +824,11 @@ def _briefing_archive_id(size: int, modified_ns: int) -> str:
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
-def render_executive_briefing(snapshot) -> None:
+def render_executive_briefing(snapshot, *, scope: str = "collection") -> None:
     with st.expander("Executive briefing PDF"):
-        st.caption("Export the saved comparison and notes, all selected programs, watch rules, and source links. Analyst commentary is labelled separately. No paid AI is used.")
+        st.caption("Export this comparison, notes, selected programs, watch rules, and source links. Analyst commentary is labelled separately. No paid AI is used.")
         item = snapshot.collection
-        prefix = f"brief::{item['id']}"
+        prefix = f"{scope}::brief::{item['id']}"
         title = st.text_input("Briefing title", value=item["name"], max_chars=120, key=f"title::{prefix}")
         audience = st.text_input("Prepared for (optional)", max_chars=120, key=f"audience::{prefix}")
         decision = st.text_area("Decision or discussion requested (optional)", max_chars=1500, key=f"decision::{prefix}")
@@ -825,7 +854,83 @@ def render_executive_briefing(snapshot) -> None:
             st.download_button("Download executive briefing PDF", generated["payload"],
                                file_name="executive-budget-briefing.pdf", mime="application/pdf",
                                key=f"download::{prefix}")
-            st.caption("This is a fixed snapshot of the saved view. Download a saved-work backup separately to reopen the collection.")
+            st.caption("This is a fixed snapshot of this view. Download a portfolio backup separately to reopen the collection.")
+
+
+def render_leadership_demo() -> None:
+    """A repeatable, key-free route from a public example to its evidence."""
+    st.markdown(
+        '<div class="demo-hero"><p class="demo-eyebrow">Leadership demo</p>'
+        '<p>Follow funding direction to the official evidence '
+        'and a focused customer brief.</p></div>',
+        unsafe_allow_html=True,
+    )
+    focus = st.selectbox(
+        "Example mission focus", list(demo_brief.FOCUS_LABELS),
+        index=1 if st.query_params.get("focus") == "ew" else 0,
+        format_func=demo_brief.FOCUS_LABELS.get, key="demo_focus",
+        on_change=lambda: st.query_params.update(focus=st.session_state["demo_focus"]),
+    )
+    with init_db_connection()() as session:
+        cycles = portfolios.request_cycles(session)
+        if len(cycles) < 2:
+            st.info("Two budget submissions are needed for the example comparison. Explore the available data below.")
+            return
+        item = demo_brief.example_collection(
+            cycles, basis="constant-2025" if constant_dollars else "then-year", focus=focus,
+        )
+        snapshot = portfolios.build_snapshot(session, item)
+        from sqlalchemy import func, select
+        from storage.db import PEExecution
+        execution_through = session.scalar(select(func.max(PEExecution.report_date)))
+    summary = demo_brief.summarize(snapshot)
+    older, newer = cycles[-2:]
+    basis = "constant FY2025 dollars" if constant_dollars else "then-year dollars"
+    st.caption(f"Bundled R-1 submissions: PB{older} and PB{newer}. Latest bundled DD 1416 report: {execution_through or 'not available'}.")
+    st.info("Budget requests show proposed funding. They are not enacted spending, contract awards, or a forecast of company revenue.")
+    first, second, third, fourth = st.columns(4)
+    request_k, delta_k = summary["request_k"], summary["delta_k"]
+    first.metric(f"FY{newer} covered requests", "—" if request_k is None else f"${request_k / 1000:,.1f}M")
+    second.metric("Request change ($M)", "—" if delta_k is None else f"{delta_k / 1000:+,.1f}",
+                  help="Change in annual requests for programs observed in both submissions; amounts are in millions of dollars.")
+    third.metric("Programs covered", f"{summary['covered']} / {summary['selected']}")
+    fourth.metric("Programs to review", summary["flagged"],
+                  help="Both a $10M and a 20% movement, or a presence change. A review flag is not a business recommendation.")
+    st.caption(f"{basis.capitalize()}. Change uses {summary['comparable']} programs observed in both submissions. Missing observations stay absent.")
+    _collection_table(snapshot, flagged_only=False, key="leadership-example", compact=True)
+    render_provenance(snapshot.sources)
+    with st.expander("About this example"):
+        st.write("Four illustrative programs for the selected mission. Customize your customer priorities in Programs → Portfolios & watchlists.")
+        st.write("Whole-program requests do not isolate small hardware, available contract dollars, or allocations to branch SOF commands.")
+        if focus == "sof":
+            st.write("SOCOM program elements appear under Defense-Wide in the source data. Consult Justification for specific capabilities and projects.")
+    left, middle, right = st.columns(3)
+    with left, st.container(border=True):
+        st.markdown("**1 · Follow the signal**")
+        st.write("Compare requests. Identify a movement worth discussing with a government customer.")
+    with middle, st.container(border=True):
+        st.markdown("**2 · Check the evidence**")
+        st.write("Open a program. Read Funding and Justification; inspect execution dates and original sources.")
+    with right, st.container(border=True):
+        st.markdown("**3 · Make it actionable**")
+        st.write("Build your own portfolio. Record the business question and export a briefing for review.")
+    render_executive_briefing(snapshot, scope="demo")
+    workspace = portfolios.new_workspace()
+    workspace["collections"] = [item]
+    st.download_button("Download example portfolio", portfolios.dump_workspace(workspace),
+                       file_name="budget-explorer-example.json", mime="application/json", key="demo_backup")
+    st.caption("To customize: Programs → Portfolios & watchlists → Restore backup. Review the replacement notice before importing.")
+    with st.expander("What would make a pilot worthwhile?"):
+        st.markdown(
+            "Choose 5–10 programs tied to a real customer objective. Give one analyst "
+            "a recurring question to answer, and compare the result with today's process.\n\n"
+            "Assess time saved, whether each material claim has a usable source, "
+            "and whether the findings changed a customer discussion or planning decision. "
+            "Use those results to continue, narrow, or stop the pilot."
+        )
+        st.write("Before using this as a primary projection tool, validate forecast accuracy, data refresh ownership, and coverage for your target accounts.")
+    st.divider()
+    st.subheader("Explore the full dataset")
 
 
 def render_saved_collections() -> None:
@@ -1127,9 +1232,28 @@ EXECUTION_FYS = list(range(2018, 2027))
 SessionFactory = init_db_connection()
 
 # --- UI Layout ---
-st.title("DoD Budget Explorer")
-st.caption("Official DoD budget data, FY1996–FY2027.")
-dollar_basis = st.radio(
+demo_mode = st.query_params.get("demo") == "1"
+st.title("EW & SOF budget priorities" if demo_mode else "DoD Budget Explorer")
+st.caption("DoD Budget Explorer · Official research, development, test & evaluation (RDT&E) data, FY1996–FY2027.")
+if demo_mode:
+    demo_basis = ("constant-2025" if st.query_params.get("dollars") == "constant-2025"
+                  else "then-year")
+    demo_focus = "ew" if st.query_params.get("focus") == "ew" else "sof"
+    demo_context = f"&dollars={demo_basis}&focus={demo_focus}"
+    evidence_program = ("&pe=0604274N&agency=Navy" if demo_focus == "ew"
+                        else "&pe=1160402BB&agency=Defense-Wide")
+    with st.sidebar:
+        st.subheader("Leadership demo")
+        st.caption("A short route from a budget signal to a sourced decision brief.")
+        st.link_button("1 · Example portfolio", "?demo=1&tab=trends" + demo_context, width="stretch")
+        st.link_button("2 · Program evidence", "?demo=1&tab=finder&view=plans" + evidence_program + demo_context, width="stretch")
+        st.link_button("3 · Data coverage", "?demo=1&tab=coverage" + demo_context, width="stretch")
+        st.divider()
+        st.caption("The example uses bundled data and needs no API key. Live awards and optional AI are separate lookups.")
+        st.link_button("Open analyst view", "?tab=trends", width="stretch")
+else:
+    st.link_button("Start the leadership demo", "?demo=1&tab=trends")
+dollar_basis = (st.sidebar.radio if demo_mode else st.radio)(
     "R-1 funding dollar basis",
     ["Then-year", "Constant FY2025"],
     index=(
@@ -1183,6 +1307,8 @@ tab_coverage = tabs_by_key["coverage"]
 
 # ═══════════════════════════════ Budget Trends ═══════════════════════════════
 with tab_trends:
+    if demo_mode:
+        render_leadership_demo()
     st.header("RDT&E topline by component")
     trend_start_default = _query_int("start", 2010, 1996, 2026)
     trend_end_default = _query_int("end", 2027, 1997, 2027)
@@ -1356,18 +1482,19 @@ with tab_trends:
             for kind in ("new_start", "termination", "swing")
         }
         metric1, metric2, metric3 = st.columns(3)
-        metric1.metric("New starts", f"{len(events_by_kind['new_start']):,}")
+        metric1.metric("Newly observed programs", f"{len(events_by_kind['new_start']):,}")
         metric2.metric(
-            "Terminations", f"{len(events_by_kind['termination']):,}"
+            "Programs no longer observed", f"{len(events_by_kind['termination']):,}"
         )
         metric3.metric("Material swings", f"{len(events_by_kind['swing']):,}")
+        st.caption("Presence changes flag a difference in coverage; they do not establish a program start or cancellation.")
 
         if not change_events:
             st.info("No qualifying changes were found for those PB submissions.")
         else:
             labels = {
-                "new_start": "New starts",
-                "termination": "Terminations",
+                "new_start": "Newly observed programs",
+                "termination": "Programs no longer observed",
                 "swing": "Material swings",
             }
             for kind in ("new_start", "termination", "swing"):

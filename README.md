@@ -17,6 +17,22 @@ and execution, and cited narrative retrieval. Paid AI features are disabled.
 If the app is asleep, choose **Yes, get this app back up!** and allow startup
 to finish. Railway is an optional deployment path, not required for this demo.
 
+### Leadership demo
+
+Open the app with `?demo=1&tab=trends` for a guided introduction focused on
+**SOCOM & SOF hardware** and **electronic warfare**. Switch between two public
+example portfolios, compare the latest two bundled annual requests, open the
+program evidence, and generate an executive briefing PDF without an API key.
+The selected mission and dollar basis travel with example program links.
+Download the example JSON to customize it through the existing portfolio
+restore flow; the example never overwrites saved work automatically.
+
+The demo labels the latest bundled submissions and DD 1416 report date.
+Program totals do not isolate small hardware, contract opportunities, or
+allocations to branch SOF commands. Requests are proposed funding, not spending
+forecasts or addressable revenue. See [DEMO_GUIDE.md](DEMO_GUIDE.md) for the
+walkthrough, preflight, and suggested pilot evaluation.
+
 ## What it does
 
 | Tab | Question it answers |
