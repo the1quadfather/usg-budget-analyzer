@@ -92,7 +92,6 @@ st.markdown(
         padding: 0.2rem 0 0.2rem 1.2rem;
         margin: 0.8rem 0 1.6rem;
     }
-    .demo-hero h2 { margin: 0; padding-top: 0; color: #132d46; }
     .demo-hero p { max-width: 52rem; margin-bottom: 0.2rem; }
     .demo-eyebrow {
         color: #187a77;
@@ -100,6 +99,15 @@ st.markdown(
         font-weight: 700;
         letter-spacing: 0.08em;
         text-transform: uppercase;
+    }
+    @media (max-width: 1100px) {
+        .st-key-demo_metrics [data-testid="stHorizontalBlock"] {
+            flex-wrap: wrap;
+        }
+        .st-key-demo_metrics [data-testid="stColumn"] {
+            flex: 1 1 calc(50% - 1rem);
+            min-width: 10rem;
+        }
     }
     </style>
     """,
@@ -708,10 +716,12 @@ def render_table_downloads(
     name: str,
     key: str,
     sources: list[dict],
+    full_width: bool = False,
 ) -> None:
     """Offer both portable and analyst-friendly exports with provenance."""
     safe_name = name.replace(" ", "_").lower()
-    csv_col, xlsx_col, _ = st.columns([1, 1, 4])
+    download_columns = st.columns([1, 1] if full_width else [1, 1, 4])
+    csv_col, xlsx_col = download_columns[:2]
     csv_col.download_button(
         "Download CSV",
         csv_with_provenance(data, sources),
@@ -813,7 +823,8 @@ def _collection_table(snapshot, *, flagged_only: bool, key: str,
             columns[name] = st.column_config.NumberColumn(format="%.1f")
         columns["Change (%)"] = st.column_config.NumberColumn(format="%.1f%%")
     st.dataframe(display, hide_index=True, width="stretch", column_config=columns)
-    render_table_downloads(table, name="collection_requests", key=key, sources=snapshot.sources)
+    render_table_downloads(table, name="collection_requests", key=key,
+                           sources=snapshot.sources, full_width=compact)
 
 
 @st.cache_data(show_spinner=False)
@@ -888,7 +899,8 @@ def render_leadership_demo() -> None:
     basis = "constant FY2025 dollars" if constant_dollars else "then-year dollars"
     st.caption(f"Bundled R-1 submissions: PB{older} and PB{newer}. Latest bundled DD 1416 report: {execution_through or 'not available'}.")
     st.info("Budget requests show proposed funding. They are not enacted spending, contract awards, or a forecast of company revenue.")
-    first, second, third, fourth = st.columns(4)
+    with st.container(key="demo_metrics"):
+        first, second, third, fourth = st.columns(4)
     request_k, delta_k = summary["request_k"], summary["delta_k"]
     first.metric(f"FY{newer} covered requests", "—" if request_k is None else f"${request_k / 1000:,.1f}M")
     second.metric("Request change ($M)", "—" if delta_k is None else f"{delta_k / 1000:+,.1f}",
